@@ -15,7 +15,7 @@ function buildMenu(callbacks, state) {
     { label: '网页直播', type: 'checkbox', checked: state.liveOn, click: () => callbacks.onToggleLive() },
     { label: '直播声音', type: 'checkbox', checked: !state.liveMuted, click: () => callbacks.onToggleLiveSound() },
     {
-      label: '直播设置模式(放大窗口便于操作)',
+      label: '网页预览（标签页和收藏）',
       type: 'checkbox',
       checked: state.setupMode,
       click: () => callbacks.onToggleSetupMode(),

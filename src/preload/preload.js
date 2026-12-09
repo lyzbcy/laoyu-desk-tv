@@ -22,6 +22,6 @@ contextBridge.exposeInMainWorld('api', {
   closeCard: () => ipcRenderer.send('close-card'),
   onPickFolderFromTray: (cb) => ipcRenderer.on('pick-folder-from-tray', () => cb()),
   onToggleLive: (cb) => ipcRenderer.on('toggle-live', (_e, on) => cb(on)),
-  navigateLive: (url) => ipcRenderer.send('navigate-live', url),
-  onSetupMode: (cb) => ipcRenderer.on('setup-mode', (_e, on) => cb(on)),
+  webPreview: (action, value) => ipcRenderer.invoke('web-preview', action, value),
+  onWebPreview: (cb) => ipcRenderer.on('web-preview-state', (_event, state) => cb(state)),
 });

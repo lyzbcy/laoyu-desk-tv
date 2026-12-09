@@ -1,4 +1,4 @@
-const {app,ipcMain,dialog,globalShortcut,BrowserView,shell,clipboard}=require('electron');
+const {app,ipcMain,dialog,globalShortcut,shell,clipboard}=require('electron');
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {pathToFileURL}=require('node:url');
 const {createMainWindow,currentBounds,presentWindow}=require('./window');
@@ -16,25 +16,50 @@ const {day}=require('../core/updateRelease');
 const {createUpdater,RELEASE_PAGE,confirmRestart}=require('./updater');
 const {openControls,sendControls}=require('./controls');
 const {createPrivacy}=require('./privacy');
+const {createWebTabs}=require('./webTabs');
+const {webAddress}=require('../core/webAddress');
 const smoke=process.argv.includes('--paid-to-watch-smoke');
 if(smoke){app.disableHardwareAcceleration();const dir=fs.mkdtempSync(path.join(os.tmpdir(),'paid-to-watch-smoke-'));app.setPath('userData',dir);}
 else app.setPath('userData',path.join(app.getPath('appData'),'paid-to-watch'));
 const ownsInstance=smoke||app.requestSingleInstanceLock();
 if(!ownsInstance)app.quit();
-let mainWindow,tray,liveView,config,state,logger,updater,callbacks,privacy,feedback;
-let setupMode=false,savedBounds=null,liveLoaded=false,liveLoadFailed=false,liveNavigationRevision=0,phase='idle',statusMessage='默认静音，可点击声音开关开启';
+let mainWindow,tray,webTabs,config,state,logger,updater,callbacks,privacy,feedback;
+let setupMode=false,savedBounds=null,phase='idle',statusMessage='默认静音，可点击声音开关开启';
 const {stageBounds: cardStageBounds,DEFAULT_CARD}=require('../core/cardLayout');
 const safeWindow=()=>mainWindow&&!mainWindow.isDestroyed();
 const record=(level,event,fields)=>logger?.log(level,event,fields);
-function controlState(){const message=['loading','error'].includes(phase)?statusMessage:(state.liveOn?'网页播放：'+(state.liveMuted?'静音':'声音已开启'):'本地视频：'+(state.localMuted?'静音':'声音已开启'));return {version:app.getVersion(),platform:process.platform,architecture:process.arch,player:viewState(state),hotkey:displayAccelerator(config.hotkey),phase,message,updater:updater?.snapshot(),privacy:privacy?.snapshot(),engagement:{invite:shouldInvite(config.engagement)}};}
+function controlState(){const tab=webTabs?.current();const currentPhase=state.liveOn?(tab?.phase||'idle'):phase;const currentMessage=state.liveOn?({loading:'正在加载网页…',error:'网页加载失败，可重试或更换网址'})[currentPhase]:statusMessage;const message=['loading','error'].includes(currentPhase)?currentMessage:(state.liveOn?'网页播放：'+(state.liveMuted?'静音':'声音已开启'):'本地视频：'+(state.localMuted?'静音':'声音已开启'));return {version:app.getVersion(),platform:process.platform,architecture:process.arch,player:viewState(state),hotkey:displayAccelerator(config.hotkey),phase:currentPhase,message,updater:updater?.snapshot(),privacy:privacy?.snapshot(),engagement:{invite:shouldInvite(config.engagement)}};}
 function updateView(){
-  if(liveView){const s=viewState(state);liveView.webContents.setAudioMuted(s.effectiveLiveMuted||phase==='error');liveView.setBounds(s.liveVisible&&phase!=='error'?stageBounds():{x:0,y:0,width:0,height:0});}
-  if(safeWindow())mainWindow.webContents.send('player-state',controlState());
+  record('debug','diagnostic.state',{phase,ok:safeWindow()===true});
+  const tab=webTabs?.current();
+  if(safeWindow()){
+    const player=viewState(state);
+    if(tab)presentWebTab(tab,player);
+    mainWindow.webContents.send('player-state',controlState());
+    mainWindow.webContents.send('web-preview-state',previewState());
+  }
   if(tray)refreshTray(tray,callbacks,{...viewState(state),setupMode,favoriteSites:config.favoriteSites,version:app.getVersion(),updateAvailable:updater?.snapshot().available});
   sendControls(controlState());
 }
 function dispatch(action){state=transition(state,action);updateView();}
-function stageBounds(){const {width,height}=mainWindow.getContentBounds();return cardStageBounds(width,height,setupMode);}
+function presentWebTab(tab,player){
+  const {view}=tab;
+  if(view.isDestroyed())return;
+  const parent=mainWindow.getContentBounds();
+  const stage=cardStageBounds(parent.width,parent.height,setupMode);
+  const ready=player.liveVisible&&tab.phase==='ready'&&stage.width>0&&stage.height>0;
+  const shown=ready&&!smoke&&mainWindow.isVisible()&&!mainWindow.isMinimized();
+  view.webContents.setAudioMuted(player.effectiveLiveMuted||!(shown||(smoke&&ready)));
+  if(!shown&&view.isVisible())view.hide();
+  if(stage.width===0||stage.height===0)return;
+  const bounds={...stage,x:parent.x+stage.x,y:parent.y+stage.y};
+  const previous=view.getContentBounds();
+  if(Object.keys(bounds).some(key=>bounds[key]!==previous[key]))view.setContentBounds(bounds);
+  const focusable=setupMode||config.privacyEnabled===false;
+  if(view.isFocusable()!==focusable)view.setFocusable(focusable);
+  if(ready)view.webContents.setZoomFactor(setupMode?1:0.6);
+  if(shown&&!view.isVisible())view.showInactive();
+}
 function setPreference(action,key,value){
   const next={...config,[key]:value};
   if(!saveConfig(next)){statusMessage='设置保存失败，请重试';record('error','config.save-failed');updateView();return false;}
@@ -47,6 +72,8 @@ function openPanel(feedback=false){return openControls(controlState,{show:!smoke
 ipcMain.handle('get-config',()=>config);
 ipcMain.handle('get-player-state',()=>controlState());
 ipcMain.handle('get-control-state',()=>controlState());
+ipcMain.handle('get-detailed-logs',()=>config?.detailedLogs===true);
+ipcMain.handle('set-detailed-logs',(_event,value)=>{if(typeof value!=='boolean')throw TypeError('排障开关参数无效');const next={...config,detailedLogs:value};if(!saveConfig(next))throw Error('排障设置保存失败');config=next;logger.setDetailed(value);return value;});
 ipcMain.handle('set-privacy',(_event,key,value)=>{if(!['privacyEnabled','autoPrivacyCheck'].includes(key)||typeof value!=='boolean')throw Error('无感设置参数无效');const next={...config,[key]:value};if(!saveConfig(next))throw Error('设置保存失败');config=next;privacy.refresh();return controlState();});
 ipcMain.handle('privacy-check',async()=>{await privacy.run();return controlState();});
 ipcMain.handle('toggle-sound',()=>{toggleSound();return controlState();});
@@ -89,24 +116,60 @@ ipcMain.handle('dismiss-feedback-invite',()=>{const dismissedAt=new Date(),next=
 ipcMain.handle('open-project',()=>smoke?true:shell.openExternal('https://github.com/lyzbcy/laoyu-desk-tv'));
 ipcMain.handle('open-author-home',()=>smoke?true:shell.openExternal('https://lyzbcy.github.io/'));
 ipcMain.handle('open-catalog',()=>smoke?true:shell.openExternal('https://help.wshoto.com/resource/5ea68b60e5b24df78ddce46cf1614671/27da304c.html'));
-function goToUrl(value){
-  if(typeof value!=='string'||value.length>4096)return;
-  let url;try{url=new URL(/^https?:\/\//i.test(value)?value:'https://'+value);if(!['https:','http:'].includes(url.protocol)||url.username||url.password)throw Error('invalid');}
-  catch{statusMessage='请输入有效的网页地址';phase='error';updateView();return;}
-  const revision=++liveNavigationRevision;
-  liveView.webContents.stop();liveLoadFailed=false;
-  config={...config,liveUrl:url.toString()};saveConfig(config);
-  dispatch({type:'live',value:true});liveLoaded=true;phase='loading';statusMessage='正在加载网页…';updateView();
-  return liveView.webContents.loadURL(url.toString()).then(()=>{if(revision===liveNavigationRevision){liveLoadFailed=false;liveReady();}return true;}).catch(error=>{if(revision===liveNavigationRevision&&error.code!=='ERR_ABORTED'){liveLoadFailed=true;phase='error';statusMessage='网页加载失败，可重试或更换网址';updateView();}return false;});
+function previewState(){
+  return {...webTabs?.snapshot(), setupMode, favoriteSites:config.favoriteSites};
 }
-function liveReady(){phase='ready';statusMessage='网页已就绪';liveView.webContents.setZoomFactor(setupMode?1:0.6);record('info','live.ready');updateView();}
-ipcMain.on('navigate-live',(_event,url)=>goToUrl(url));
+async function goToUrl(value){
+  const url=webAddress(value,true);
+  if(!url)return false;
+  const tab=webTabs.current()||webTabs.add();
+  tab.url=url;
+  tab.phase='loading';
+  const next={...config,liveUrl:url};
+  if(saveConfig(next))config=next;
+  dispatch({type:'live',value:true});
+  try {
+    await tab.view.webContents.loadURL(url);
+    return tab.phase !== 'error';
+  } catch {
+    return false;
+  }
+}
+ipcMain.handle('web-preview',(event,action,value)=>{
+  if(!safeWindow()||event.senderFrame!==mainWindow.webContents.mainFrame)throw Error('网页预览请求无效');
+  if(action==='get')return previewState();
+  if(state.bossOn||(!setupMode&&(!state.liveOn||!['new','select','close'].includes(action))))throw Error('请先进入网页预览');
+  switch(action){
+    case 'navigate': return goToUrl(value);
+    case 'new':
+      webTabs.add();
+      dispatch({type:'live',value:true});
+      if(!setupMode)callbacks.onToggleSetupMode();
+      return true;
+    case 'select': webTabs.select(value);dispatch({type:'live',value:true});return true;
+    case 'close': webTabs.remove(value);return true;
+    case 'save-favorite':
+    case 'remove-favorite': {
+      const url=webAddress(value?.url,true);
+      const name=typeof value?.name==='string'?value.name.trim().slice(0,120):'';
+      if(!url||(action==='save-favorite'&&!name))throw Error('请填写名称和有效的网页地址');
+      const favoriteSites=config.favoriteSites.filter(site=>webAddress(site.url,true)!==url);
+      if(action==='save-favorite')favoriteSites.push({name,url});
+      const next={...config,favoriteSites};
+      if(!saveConfig(next))throw Error('收藏保存失败，请重试');
+      config=next;
+      updateView();
+      return true;
+    }
+    default: throw Error('网页预览请求无效');
+  }
+});
 app.on('second-instance',()=>{if(safeWindow()){mainWindow.show();mainWindow.focus();}});
 app.on('activate',()=>{if(safeWindow())mainWindow.show();});
 if(ownsInstance)app.whenReady().then(async()=>{
   config=loadConfig();state=initialState(config);
   if(configWarning()){phase='error';statusMessage=configWarning();}
-  logger=createLogger(path.join(app.getPath('userData'),'logs'),{version:app.getVersion(),platform:process.platform});record('info','app.start');
+  logger=createLogger(path.join(app.getPath('userData'),'logs'),{version:app.getVersion(),platform:process.platform},{detailed:config.detailedLogs});record('info','app.start');
   const usage={...config,engagement:recordUse(config.engagement)};if(saveConfig(usage))config=usage;else record('warn','config.usage-save-failed');
   feedback=createFeedback({version:app.getVersion(),platform:process.platform,architecture:process.arch,summary:()=>logger.summary(),saveArchive:async(name,bytes)=>{const folder=smoke?path.join(app.getPath('userData'),'test-downloads'):app.getPath('downloads');fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,name),bytes,{flag:'wx'});},openExternal:smoke?async()=>{}:url=>shell.openExternal(url),copyText:smoke?()=>{}:text=>clipboard.writeText(text)});
   privacy=createPrivacy({app,config:()=>config,mainWindow:()=>mainWindow,hotkeyReady:()=>!smoke&&globalShortcut.isRegistered(config.hotkey),logger,smoke,notify:()=>{if(privacy?.snapshot().level==='fail'&&config.privacyEnabled!==false){state=transition(state,{type:'privacy-failure'});phase='error';statusMessage='无感自检未通过，已遮挡并静音。请到设置查看。';}else if(phase==='error'&&statusMessage.startsWith('无感自检')){phase='idle';}updateView();}});
@@ -115,25 +178,23 @@ if(ownsInstance)app.whenReady().then(async()=>{
   updater=createUpdater({app,config:()=>config,save:value=>{if(!saveConfig(value))return false;config=value;return true;},logger,notify:()=>updateView(),smoke});
   mainWindow.webContents.on('did-finish-load',updateView);mainWindow.webContents.on('render-process-gone',()=>record('error','renderer.gone'));
   let persistTimer;const persist=()=>{if(setupMode)return;clearTimeout(persistTimer);persistTimer=setTimeout(()=>{if(safeWindow()){config={...config,window:mainWindow.getBounds()};if(!saveConfig(config))record('warn','window.save-failed');}},200);};
-  mainWindow.on('moved',persist);mainWindow.on('resized',persist);mainWindow.on('resize',()=>updateView());
-  liveView=new BrowserView({webPreferences:{contextIsolation:true,sandbox:true,partition:smoke?'smoke-live':'persist:live'}});
-  liveView.webContents.setAudioMuted(true);mainWindow.addBrowserView(liveView);liveView.setBounds({x:0,y:0,width:0,height:0});
-  liveView.webContents.on('enter-html-full-screen',updateView);liveView.webContents.on('leave-html-full-screen',updateView);
-  liveView.webContents.on('did-start-navigation',(_event,_url,isInPlace,isMainFrame)=>{if(!isMainFrame||isInPlace)return;liveLoadFailed=false;phase='loading';statusMessage='正在加载网页…';updateView();});
-  liveView.webContents.on('did-finish-load',()=>{if(!liveLoadFailed)liveReady();});
-  liveView.webContents.on('did-fail-load',(_e,code,_description,_url,isMainFrame)=>{if(code===-3||isMainFrame===false)return;liveLoadFailed=true;phase='error';statusMessage='网页加载失败，可重试或更换网址';record('warn','live.failed',{code});updateView();});
+  mainWindow.on('moved',persist);mainWindow.on('resized',persist);
+  for(const event of ['move','resize','show','hide','minimize','restore'])mainWindow.on(event,updateView);
+  webTabs=createWebTabs(mainWindow,smoke?'smoke-live':'persist:live',updateView,()=>state.liveOn&&!state.bossOn);
   if(!registerHotkey(config.hotkey)){statusMessage='老板键注册失败，请到设置换一个组合';record('warn','hotkey.start-failed');}
   callbacks={
     onResetCardSize:()=>{if(setupMode)return;const bounds=mainWindow.getBounds();mainWindow.setBounds(currentBounds({...bounds,...DEFAULT_CARD,y:bounds.y+bounds.height-DEFAULT_CARD.height}));},
     onPickFolder:()=>mainWindow.webContents.send('pick-folder-from-tray'),onToggleShow:()=>mainWindow.isVisible()?mainWindow.hide():mainWindow.show(),onSetHotkey:()=>openHotkeyWindow(),onOpenControls:openPanel,onOpenFeedback:()=>openPanel(true),
     onToggleLocalSound:()=>setPreference({type:'local-sound',value:state.localMuted},'muted',!state.localMuted),onToggleLiveSound:()=>setPreference({type:'live-sound',value:state.liveMuted},'liveMuted',!state.liveMuted),
-    onToggleLive:()=>{if(!state.liveOn&&!liveLoaded)goToUrl(config.liveUrl);else dispatch({type:'live',value:!state.liveOn});},
-    onToggleSetupMode:()=>{setupMode=!setupMode;if(setupMode){savedBounds=mainWindow.getBounds();presentWindow(mainWindow,true,config.privacyEnabled!==false);mainWindow.setBounds(currentBounds(savedBounds,true));}else{presentWindow(mainWindow,false,config.privacyEnabled!==false);if(savedBounds)mainWindow.setBounds(currentBounds(savedBounds));}privacy.apply(mainWindow);mainWindow.webContents.send('setup-mode',setupMode);liveView.webContents.setZoomFactor(setupMode?1:0.6);updateView();},onSelectFavorite:goToUrl,
+    onToggleLive:()=>{if(!state.liveOn&&!webTabs.current()?.url)goToUrl(config.liveUrl);else dispatch({type:'live',value:!state.liveOn});},
+    onToggleSetupMode:()=>{setupMode=!setupMode;if(setupMode){savedBounds=mainWindow.getBounds();presentWindow(mainWindow,true,config.privacyEnabled!==false);mainWindow.setBounds(currentBounds(savedBounds,true));}else{presentWindow(mainWindow,false,config.privacyEnabled!==false);if(savedBounds)mainWindow.setBounds(currentBounds(savedBounds));}privacy.apply(mainWindow);if(setupMode&&!state.liveOn&&!state.bossOn){if(webTabs.current())dispatch({type:'live',value:true});else goToUrl(config.liveUrl);}updateView();},onSelectFavorite:goToUrl,
   };
   if(!smoke)tray=createTray(callbacks,{...viewState(state),setupMode,favoriteSites:config.favoriteSites,version:app.getVersion()});updateView();
   if(!smoke){let visible=false;for(let i=0;i<300;i++){if(safeWindow()&&mainWindow.isVisible()&&!mainWindow.webContents.isLoading()){visible=true;break;}await new Promise(r=>setTimeout(r,100));}if(!visible)throw Error('window-not-visible');}
   await confirmRestart(app,logger).catch(()=>record('warn','updater.receipt-failed'));if(!smoke)updater.check(false).catch(()=>{});
   privacy.schedule();
-  if(smoke)require('../../scripts/ui-smoke').run({app,mainWindow,liveView,callbacks,dispatch,getState:controlState}).catch(e=>{console.error(e.stack);app.exit(2);});
+  if(smoke)require('../../scripts/ui-smoke').run({app,mainWindow,webTabs,callbacks,dispatch,getState:controlState}).catch(e=>{console.error(e.stack);app.exit(2);});
 }).catch(error=>{record('error','app.start-failed',{code:error.code||'Startup'});if(smoke){console.error(error);app.exit(2);}else dialog.showErrorBox('捞鱼桌脚看电视启动失败','请重新打开或到发布页下载完整软件包。');});
-app.on('window-all-closed',()=>app.quit());app.on('will-quit',()=>{privacy?.dispose();globalShortcut.unregisterAll();});
+app.on('before-quit',()=>webTabs?.dispose());
+app.on('window-all-closed',()=>app.quit());app.on('will-quit',()=>{privacy?.dispose();globalShortcut.unregisterAll();logger?.close();});
+process.on?.('exit',()=>logger?.flush());

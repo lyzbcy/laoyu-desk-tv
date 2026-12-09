@@ -20,6 +20,36 @@ document.getElementById('open-catalog').addEventListener('click',()=>window.api.
 const videoEl = document.getElementById('video');
 const emptyEl = document.getElementById('video-empty');
 
+const localControls = document.getElementById('local-controls');
+const playToggle = document.getElementById('play-toggle');
+const videoProgress = document.getElementById('video-progress');
+const videoTime = document.getElementById('video-time');
+let manuallyPaused = false;
+
+function formatTime(seconds) {
+  const whole = Math.floor(seconds);
+  const minutes = Math.floor(whole / 60);
+  return minutes + ':' + String(whole % 60).padStart(2, '0');
+}
+function updateLocalControls() {
+  const duration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+  localControls.hidden = bossOn || liveOn || !videoEl.hasAttribute('src') || !emptyEl.hidden;
+  playToggle.textContent = videoEl.paused ? '播放' : '暂停';
+  videoProgress.disabled = duration <= 0;
+  videoProgress.max = duration || 1;
+  videoProgress.value = videoEl.currentTime;
+  videoTime.textContent = formatTime(videoEl.currentTime) + ' / ' + formatTime(duration);
+}
+playToggle.addEventListener('click', () => {
+  manuallyPaused = !videoEl.paused;
+  if (manuallyPaused) videoEl.pause();
+  else videoEl.play().catch(e => window.api.mediaError(e.name));
+});
+videoProgress.addEventListener('input', () => { videoEl.currentTime = videoProgress.valueAsNumber; });
+for (const event of ['loadedmetadata', 'durationchange', 'timeupdate', 'play', 'pause', 'emptied']) {
+  videoEl.addEventListener(event, updateLocalControls);
+}
+
 let videos = [];
 let currentIndex = 0;
 let folderRevision=0;
@@ -39,12 +69,15 @@ async function openFolder(dir) {
   emptyEl.hidden = videos.length > 0;
   if (!videos.length) { videoEl.pause(); videoEl.removeAttribute('src'); videoEl.load(); videoEl.classList.remove('playing'); }
   if (videos.length) play(videos[0], 0);
+  else updateLocalControls();
 }
 
 function play(video, index) {
   currentIndex = index;
+  manuallyPaused = false;
   videoEl.src = video.url;
   videoEl.classList.add('playing');
+  updateLocalControls();
   if(!bossOn&&!liveOn)videoEl.play().catch(e=>window.api.mediaError(e.name));
 }
 
@@ -55,7 +88,9 @@ function playNext() {
 }
 
 // Also keep the discreet double-click shortcut; normal controls are in the tray.
-document.getElementById('stage').addEventListener('dblclick', loadFolder);
+document.getElementById('stage').addEventListener('dblclick', event => {
+  if (!event.target.closest('#local-controls, #web-preview')) loadFolder();
+});
 
 // 暴露给托盘任务复用
 window.__loadFolder = loadFolder;
@@ -74,13 +109,16 @@ function applyState(payload) {
   const state=payload.player,wasBoss=bossOn,wasLive=liveOn;
   bossOn=state.bossOn;liveOn=state.liveOn;videoEl.muted=state.effectiveLocalMuted;
   emptyEl.hidden = payload.phase !== 'error' && (liveOn || !!videos.length);
+  updateLocalControls();
+  updateWebChrome();
+  webLoadStatus.textContent = liveOn && ['loading', 'error'].includes(payload.phase) ? payload.message : '';
   if (!bossOn) {
     overlay.hidden = true;
     if (liveOn) {videoEl.pause();videoEl.classList.remove('playing');return;}
     if (videoEl.ended) {
       if(wasBoss)playNext();
     } else if(videoEl.src && (wasBoss || wasLive)) {
-      videoEl.classList.add('playing');videoEl.play().catch(e=>window.api.mediaError(e.name));
+      videoEl.classList.add('playing');if(!manuallyPaused)videoEl.play().catch(e=>window.api.mediaError(e.name));
     }
   } else {
     showAd();
@@ -99,26 +137,104 @@ document.getElementById('close-card').addEventListener('click', () => {
 
 window.api.onPickFolderFromTray(() => window.__loadFolder());
 
-// 网页直播由主进程的 BrowserView 叠加在 .stage 区域上方显示,
-// 这里只需要在切换时暂停/恢复本地视频,避免两边同时占用这块区域。
-// 直播设置模式:放大窗口时显示地址栏,可跳转到任意网页(B站、网页游戏等)
-const addrBar = document.getElementById('addr-bar');
-const addrInput = document.getElementById('addr-input');
-function navigateLive() {
-  const url = addrInput.value.trim();
-  if (url) window.api.navigateLive(url);
+const webPreview = document.getElementById('web-preview');
+const stickerShelf = document.getElementById('sticker-shelf');
+function updateWebChrome() {
+  webPreview.hidden = bossOn || !preview.setupMode;
+  stickerShelf.hidden = bossOn || (!liveOn && !preview.setupMode);
+  stickerShelf.closest('.card-footer').classList.toggle('with-stickers', !stickerShelf.hidden);
 }
-document.getElementById('addr-go').addEventListener('click', navigateLive);
-addrInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') navigateLive();
-});
-window.api.onSetupMode((on) => {
-  addrBar.hidden = !on;
-});
+const tabsEl = document.getElementById('web-tabs');
+const addrInput = document.getElementById('addr-input');
+const favoriteName = document.getElementById('favorite-name');
+const favorites = document.getElementById('favorites');
+const openFavorite = document.getElementById('open-favorite');
+const removeFavorite = document.getElementById('remove-favorite');
+const webLoadStatus = document.getElementById('web-load-status');
+const webMessage = document.getElementById('web-message');
+let preview = { tabs: [], favoriteSites: [] };
+
+async function webAction(action, value) {
+  webMessage.textContent = '';
+  try {
+    const success = await window.api.webPreview(action, value);
+    if (success === false) webMessage.textContent = '网页未打开，请检查网址后重试';
+    return success;
+  } catch (error) {
+    webMessage.textContent = error.message.replace(/^.*?Error: /, '');
+    return false;
+  }
+}
+function showPreview(state) {
+  const tab = state.tabs.find(item => item.id === state.activeId);
+  const previous = preview.tabs.find(item => item.id === preview.activeId);
+  if (state.activeId !== preview.activeId || tab?.url !== previous?.url) {
+    addrInput.value = tab?.url || '';
+    favoriteName.value = '';
+    webMessage.textContent = '';
+  }
+  if (!favoriteName.value && tab?.title && document.activeElement !== favoriteName) {
+    favoriteName.value = tab.title.slice(0, 120);
+  }
+  if (state.activeId !== preview.activeId || JSON.stringify(state.tabs) !== JSON.stringify(preview.tabs)) {
+    tabsEl.replaceChildren();
+    for (const item of state.tabs) {
+      const group = document.createElement('div');
+      group.className = 'web-tab';
+      const select = document.createElement('button');
+      const sticker = document.createElement('img');
+      sticker.src = 'assets/tab-stickers/' + ((item.id - 1) % 6 + 1) + '.webp';
+      sticker.alt = '';
+      sticker.draggable = false;
+      select.className = 'sticker-face';
+      select.append(sticker);
+      select.setAttribute('aria-label', '切换网页 ' + item.id);
+      select.setAttribute('aria-pressed', item.id === state.activeId);
+      select.onclick = () => webAction('select', item.id);
+      const close = document.createElement('button');
+      close.className = 'sticker-close';
+      close.textContent = '×';
+      close.setAttribute('aria-label', '关闭网页 ' + item.id);
+      close.onclick = () => webAction('close', item.id);
+      group.append(select, close);
+      tabsEl.append(group);
+      if (item.id === state.activeId && !stickerShelf.hidden) group.scrollIntoView({block:'nearest',inline:'nearest'});
+    }
+  }
+  if (!favorites.options.length || JSON.stringify(state.favoriteSites) !== JSON.stringify(preview.favoriteSites)) {
+    favorites.replaceChildren(new Option('收藏网站', ''));
+    for (const site of state.favoriteSites) favorites.add(new Option(site.name, site.url));
+    openFavorite.disabled = removeFavorite.disabled = true;
+  }
+  preview = state;
+  updateWebChrome();
+}
+
+document.getElementById('new-tab').onclick = async () => {
+  if (await webAction('new')) addrInput.focus();
+};
+document.getElementById('address-form').onsubmit = event => {
+  event.preventDefault();
+  webAction('navigate', addrInput.value);
+};
+document.getElementById('favorite-form').onsubmit = async event => {
+  event.preventDefault();
+  if (await webAction('save-favorite', {url: addrInput.value, name: favoriteName.value})) {
+    webMessage.textContent = '已收藏';
+  }
+};
+favorites.onchange = () => {
+  openFavorite.disabled = removeFavorite.disabled = !favorites.value;
+};
+openFavorite.onclick = () => webAction('navigate', favorites.value);
+removeFavorite.onclick = () => webAction('remove-favorite', {url: favorites.value});
+window.api.onWebPreview(showPreview);
 
 // 启动时:有记住的文件夹就直接加载
 (async () => {
   const cfg = await window.api.getConfig();
+  showPreview(await window.api.webPreview('get'));
   applyState(await window.api.getPlayerState());
   if (cfg.videoFolder) await openFolder(cfg.videoFolder);
+  document.documentElement.dataset.playerReady = "true";
 })();

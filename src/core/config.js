@@ -9,6 +9,7 @@ const DEFAULT_CONFIG = {
   liveMuted: true,
   privacyEnabled: true,
   autoPrivacyCheck: true,
+  detailedLogs: false,
   favoriteSites: [
     { name: 'CCTV5 直播', url: 'https://tv.cctv.com/live/cctv5/' },
     { name: '咪咕视频', url: 'https://www.miguvideo.com/' },
@@ -25,6 +26,9 @@ function mergeConfig(saved) {
     ...saved,
     privacyEnabled: saved.privacyEnabled !== false,
     autoPrivacyCheck: saved.autoPrivacyCheck !== false,
+    favoriteSites: Array.isArray(saved.favoriteSites) ? saved.favoriteSites.filter(site =>
+      typeof site?.name === 'string' && typeof site.url === 'string') : DEFAULT_CONFIG.favoriteSites,
+    detailedLogs: saved.detailedLogs === true,
     window: { ...DEFAULT_CONFIG.window, ...(saved.window || {}) },
   };
 }

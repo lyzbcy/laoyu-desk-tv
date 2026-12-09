@@ -1,4 +1,6 @@
 const $=id=>document.getElementById(id);let current,draft,busyFeedback=false,draftRevision=0;
+window.controls.detailedLogs().then(value=>{$('detailedLogs').checked=value;}).catch(e=>$('message').textContent=e.message);
+$('detailedLogs').onchange=async()=>{const el=$('detailedLogs'),before=!el.checked;el.disabled=true;try{el.checked=await window.controls.setDetailedLogs(el.checked);}catch(e){el.checked=before;$('message').textContent=e.message;}finally{el.disabled=false;}};
 function render(state){
  current=state;$('version').textContent=`${state.version} · ${state.platform}/${state.architecture}`;
  $('feedbackInvite').hidden=state.engagement?.invite!==true;

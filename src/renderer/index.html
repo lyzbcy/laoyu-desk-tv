@@ -14,11 +14,27 @@
         <button class="card-close" id="close-card" aria-label="关闭">×</button>
       </header>
       <div class="stage" id="stage">
-        <div class="addr-bar" id="addr-bar" hidden>
-          <input type="text" id="addr-input" placeholder="输入网址,回车跳转" />
-          <button id="addr-go">前往</button>
+        <div id="web-preview" hidden>
+          <form class="preview-row" id="address-form">
+            <input id="addr-input" aria-label="网页地址" placeholder="输入网页地址" required />
+            <button type="submit">前往</button>
+          </form>
+          <form class="preview-row" id="favorite-form">
+            <select id="favorites" aria-label="收藏网站"></select>
+            <button type="button" id="open-favorite" disabled>打开</button>
+            <input id="favorite-name" aria-label="收藏名称" placeholder="收藏名称" maxlength="120" required />
+            <button type="submit">收藏网址</button>
+            <button type="button" id="remove-favorite" disabled aria-label="移除所选收藏">移除</button>
+          </form>
+          <p id="web-message" role="status"></p>
+          <span id="web-load-status" role="status"></span>
         </div>
         <video id="video" muted></video>
+        <div id="local-controls" hidden>
+          <button id="play-toggle" type="button">暂停</button>
+          <input id="video-progress" type="range" min="0" max="1" step="any" value="0" aria-label="播放进度" />
+          <span id="video-time"></span>
+        </div>
         <div class="recommendation-cover" id="video-empty"></div>
         <div class="recommendation-cover" id="boss-overlay" hidden></div>
       </div>
@@ -26,6 +42,12 @@
         <div class="category" id="ad-category"></div>
         <div class="recommendation-title" id="ad-title"></div>
         <div class="recommendation-meta"><span class="recommendation-source" id="ad-subtitle"></span><button id="open-catalog" class="catalog-link">了解更多 ›</button></div>
+        <div id="sticker-shelf" hidden>
+          <div class="sticker-row">
+            <div id="web-tabs" role="group" aria-label="网页切换"></div>
+            <button type="button" id="new-tab" aria-label="新建网页">＋</button>
+          </div>
+        </div>
       </footer>
     </div>
     <script src="renderer.js"></script>

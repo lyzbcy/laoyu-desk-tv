@@ -35,6 +35,7 @@ function createMainWindow(config,options={}) {
       nodeIntegration: false,
       sandbox: false, // preload 需要 require 项目内的 core 模块,沙盒模式下 require 被限制为内置模块
       offscreen: options.show === false,
+      backgroundThrottling: options.show !== false,
     },
   });
   presentWindow(win,false,config.privacyEnabled!==false);

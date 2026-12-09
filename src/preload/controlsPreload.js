@@ -1,6 +1,7 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('controls',{
  state:()=>ipcRenderer.invoke('get-control-state'),
+ detailedLogs:()=>ipcRenderer.invoke('get-detailed-logs'),setDetailedLogs:value=>ipcRenderer.invoke('set-detailed-logs',value),
  sound:(source,on)=>ipcRenderer.invoke('set-sound',source,on),
  check:()=>ipcRenderer.invoke('check-update'),install:()=>ipcRenderer.invoke('install-update'),release:()=>ipcRenderer.invoke('open-release'),
  exportLogs:()=>ipcRenderer.invoke('export-logs'),prepareFeedback:payload=>ipcRenderer.invoke('prepare-feedback',payload),feedback:token=>ipcRenderer.invoke('feedback',token),
